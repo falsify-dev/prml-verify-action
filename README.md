@@ -175,7 +175,7 @@ python -c "import falsify_prml as p, sys; m = p.load_manifest('accuracy.prml.yam
 gh attestation verify accuracy.prml.canonical --repo <owner>/<repo> --predicate-type https://falsify.dev/prml/v0.1
 ```
 
-Like a registry receipt, it shows the manifest existed by the signing time and has not changed; it does not show that the run happened after that time or that a reported result is true.
+Like a registry receipt, it shows the manifest existed by the signing time and lets anyone check that a disclosed copy matches it; it does not show that no other version existed, that the run happened after that time or that a reported result is true.
 
 ### Schema-only mode (no `.falsify/` tree, single canonical manifest)
 
