@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `mode: verdict` with `expected-hash` compares the pin with the hash of the `spec.yaml` judged in this run. Before, it read a field that the lock file does not have, so a correct pin was reported as tamper; with no lock file the pin was not compared at all.
+- `mode: verdict` reports `tamper` (exit 3) when `spec.yaml` was changed after the lock, as the README says. Before, it could pass.
+- `expected-hash` in a mode that does not check it (`guard`, `lock`, `schema-only`) is an error (exit 2) and is no longer ignored.
+- `hash` is written to the outputs only if it is 64 hexadecimal characters.
+
+### Added
+
+- Input `require-observed` (`mode: manifest`): exit 2 when `observed` is empty. Output `predicate-evaluated`. Without an observed value the run says that the threshold was not evaluated.
+- `tests/test_verify_step.py` runs the action's own script against the pinned `falsify` package.
+
+### Documentation
+
+- `SECURITY.md`: `mode: verdict` imports and calls the metric function from the checked-out repository. The earlier text said that no mode does.
+
 ## v2.3.3 — 2026-11-02
 
 - Default `falsify` pin 0.5.2 → 0.5.3 (repository links moved to the `falsify-dev` GitHub organisation; no behaviour change).

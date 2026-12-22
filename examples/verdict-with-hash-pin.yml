@@ -1,6 +1,6 @@
 # Example: verify a specific claim and pin its SHA-256.
-# Useful when you've published a paper or model card citing a specific
-# registry permalink — pin the hash here and CI fails if anyone tampers.
+# CI fails if the claim's spec.yaml no longer has the hash you pinned here.
+# To pin a hash from a registry permalink, use mode: manifest instead.
 
 name: PRML verdict
 on: [push, pull_request]
@@ -15,7 +15,7 @@ jobs:
         with:
           mode: verdict
           claim: imagenet-resnet50-baseline
-          # Replace with the hash you committed to the registry:
+          # Replace with spec_hash from .falsify/<claim>/spec.lock.json:
           expected-hash: fb7403c40afe63d892bf4aea2c123fdd7fe85366b74a277875465c4cb3cbf19c
       - name: Status
         run: |

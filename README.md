@@ -28,7 +28,7 @@ This Action wraps the [`falsify`](https://github.com/falsify-dev/falsify) refere
 |---|---|---|
 | `manifest` | **Verify a PRML manifest's SHA-256 (hash/tamper)** and, with `observed`, evaluate the predicate. Pin with `expected-hash` or commit the `.prml.sha256` sidecar. The PRML-manifest verifier. | 0 PASS · 10 FAIL · 3 TAMPER |
 | `guard` (default) | Scans every claim under `.falsify/` via the workflow engine (`falsify-engine`). Fails if any is FAIL or STALE. | 0 PASS · 10 FAIL · 3 TAMPER |
-| `verdict` | Checks one engine claim by name. | 0 PASS · 10 FAIL · 3 TAMPER |
+| `verdict` | Checks one engine claim by name. Runs the metric function named in its `spec.yaml` (see [SECURITY.md](SECURITY.md)). A `spec.yaml` changed after the lock is TAMPER. | 0 PASS · 10 FAIL · 3 TAMPER |
 | `lock` | Hashes and freezes an engine claim. Rare in CI. | 0 |
 | `schema-only` | Validates a PRML YAML against the v0.1 / v0.2-RFC JSON Schema (shape only, no hash). For repos that ship a single canonical manifest at a known path. | 0 PASS · 10 FAIL · 2 IO |
 
@@ -86,9 +86,10 @@ That's it. Now any commit that tampers with a locked claim, or any model-version
 | `mode` | no | `guard` | `manifest` / `guard` / `verdict` / `lock` / `schema-only` |
 | `claim` | when `mode=verdict` or `mode=lock` | `` | Claim name |
 | `manifest-path` | when `mode=manifest` or `mode=schema-only` | `` | Path to the PRML manifest YAML |
-| `observed` | no | `` | Observed metric value (`mode=manifest`); exit 10 if the predicate does not hold |
+| `observed` | no | `` | Observed metric value (`mode=manifest`); exit 10 if the predicate does not hold. If empty, only the hash is checked |
+| `require-observed` | no | `false` | `mode=manifest` only: exit 2 if `observed` is empty. Use it when the value comes from an earlier step |
 | `schema-version` | no | `v0.1` | `v0.1` (stable) or `v0.2-rfc` (open through 2026-05-22) |
-| `expected-hash` | no | `` | Pin a SHA-256 hash; mismatch → exit 3 |
+| `expected-hash` | no | `` | Pin a SHA-256 hash; mismatch → exit 3. `mode=manifest`: the manifest hash. `mode=verdict`: the claim's `spec_hash`. Any other mode exits 2 if it is set |
 | `anchor-to-registry` | no | `false` | If `true`, POST the manifest (`manifest-path`, or `.falsify/<claim>/spec.yaml`) to `registry-url` and emit `permalink`; skipped on tamper |
 | `registry-url` | no | `https://registry.falsify.dev` | Registry endpoint |
 | `registry-handle` | no | repo owner | Submitter handle on the registry commit |
@@ -104,6 +105,7 @@ That's it. Now any commit that tampers with a locked claim, or any model-version
 | `hash` | SHA-256 digest of the canonical manifest bytes |
 | `permalink` | Registry permalink (only when `anchor-to-registry=true` succeeded) |
 | `status` | Final status: `pass` / `fail` / `tamper` / `inconclusive` |
+| `predicate-evaluated` | `true` if a value was compared with the threshold in this run, otherwise `false` |
 | `badge-snippet` | Markdown snippet for embedding the registry badge in your README |
 | `attestation-url` | URL of the GitHub attestation (only when `attest=true`) |
 | `canonical-path` | Path of the canonical-bytes file the attestation is about (only when `attest=true`) |
@@ -127,8 +129,10 @@ That's it. Now any commit that tampers with a locked claim, or any model-version
   with:
     mode: verdict
     claim: imagenet-resnet50-baseline
-    expected-hash: fb7403c40afe63d892bf4aea2c123fdd7fe85366b74a277875465c4cb3cbf19c
+    expected-hash: <spec_hash from .falsify/imagenet-resnet50-baseline/spec.lock.json>
 ```
+
+To pin a hash from a registry permalink, use `mode: manifest` with the manifest file (next example).
 
 ### Verify a PRML manifest, then anchor it to the public registry
 
@@ -140,7 +144,7 @@ That's it. Now any commit that tampers with a locked claim, or any model-version
     mode: manifest
     manifest-path: accuracy.prml.yaml
     expected-hash: <sha256 printed by falsify lock>  # or commit the .prml.sha256 sidecar instead
-    observed: '0.93'
+    observed: '0.93'            # from a step output? add require-observed: 'true'
     anchor-to-registry: 'true'
 - run: echo "${{ steps.prml.outputs.permalink }}"
 ```

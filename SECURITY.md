@@ -19,11 +19,25 @@ There is no bug bounty. Credit is given in the changelog if you want it.
 
 ## Trust model
 
-The action runs `falsify verify` (and, in `manifest` mode, `falsify lock`/`hash`)
-against files in the checked-out repository. Those verbs only read, canonicalize,
-hash and compare; a manifest is never executed. The action does **not** run the
-workflow engine (`falsify-engine run`/`replay`), which would execute code from a
-spec and is unsafe on untrusted input by design.
+What runs depends on `mode`:
+
+- `manifest` runs `falsify verify` and `falsify hash`; `schema-only` validates
+  the file; `guard` (the default) reads the files under `.falsify/`; `lock` reads
+  a claim's `spec.yaml` and writes its `spec.lock.json`. None of them executes a
+  manifest or a spec.
+- `verdict` runs `falsify-engine verdict`, which **imports and calls the metric
+  function named in the claim's `spec.yaml` from the checked-out repository**. On
+  a pull request that is code written by the pull request's author, with the
+  permissions of the job, and it can also change what the step reports. Treat it
+  like running that branch's test suite: no secrets, minimum `permissions:`, and
+  not under `pull_request_target`. To check a contribution you do not trust, use
+  `manifest` with `expected-hash`.
+
+The action never calls `falsify-engine run` or `replay`, which execute the
+command in a spec.
+
+An earlier version of this section said that the action executes no code from
+the repository in any mode. That was wrong for `verdict`.
 
 Because it runs in your CI, apply the usual Actions hygiene: pin the action by
 commit SHA rather than a floating tag if your threat model includes tag

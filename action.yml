@@ -41,8 +41,18 @@ inputs:
     description: |
       Observed metric value (mode=manifest). If set, the action evaluates the
       manifest's predicate and exits 10 (FAIL) if it does not hold.
+      If empty, only the hash is checked: `status` can be "pass" while the
+      threshold was not evaluated (see `predicate-evaluated`). When the value
+      comes from an earlier step, set `require-observed` to "true".
     required: false
     default: ''
+
+  require-observed:
+    description: |
+      If "true" (mode=manifest only), exit 2 when `observed` is empty, so a
+      step that produced no value cannot turn into a pass.
+    required: false
+    default: 'false'
 
   schema-version:
     description: |
@@ -54,8 +64,10 @@ inputs:
   expected-hash:
     description: |
       Expected SHA-256 hash to verify against. If set and the computed hash
-      mismatches, the action exits 3 (TAMPER). Useful to pin a specific
-      registry-anchored claim across CI runs.
+      mismatches, the action exits 3 (TAMPER).
+      mode=manifest: the PRML manifest hash (the one on a registry permalink).
+      mode=verdict: the claim's `spec_hash`, compared with the spec.yaml that
+      was judged in this run. Other modes exit 2 if it is set.
     required: false
     default: ''
 
@@ -119,6 +131,9 @@ outputs:
   status:
     description: 'Final status: pass / fail / tamper / inconclusive.'
     value: ${{ steps.run.outputs.status }}
+  predicate-evaluated:
+    description: '"true" if a value was compared with the threshold in this run (mode=manifest with `observed`, or mode=verdict), otherwise "false".'
+    value: ${{ steps.run.outputs.predicate-evaluated }}
   badge-snippet:
     description: 'Markdown snippet for embedding the registry badge in a README.'
     value: ${{ steps.run.outputs.badge-snippet }}
@@ -161,6 +176,7 @@ runs:
         PRML_EXPECTED_HASH: ${{ inputs.expected-hash }}
         PRML_MANIFEST_PATH: ${{ inputs.manifest-path }}
         PRML_OBSERVED: ${{ inputs.observed }}
+        PRML_REQUIRE_OBSERVED: ${{ inputs.require-observed }}
         PRML_SCHEMA_VERSION: ${{ inputs.schema-version }}
         PRML_ANCHOR: ${{ inputs.anchor-to-registry }}
         PRML_REGISTRY: ${{ inputs.registry-url }}
@@ -182,6 +198,7 @@ runs:
         echo "permalink=" >> "$GITHUB_OUTPUT"
         echo "status=inconclusive" >> "$GITHUB_OUTPUT"
         echo "badge-snippet=" >> "$GITHUB_OUTPUT"
+        echo "predicate-evaluated=false" >> "$GITHUB_OUTPUT"
 
         STATUS="inconclusive"
         EXIT=0
@@ -189,6 +206,24 @@ runs:
         # never assign them (e.g. manifest/guard without registry anchoring).
         HASH=""
         PERMALINK=""
+        EVALUATED="false"
+
+        # An input that the chosen mode cannot honour is an error, not a no-op:
+        # a pin that is never compared must not end in a green check.
+        if [ -n "$PRML_EXPECTED_HASH" ] && [ "$PRML_MODE" != "manifest" ] && [ "$PRML_MODE" != "verdict" ]; then
+          echo "::error::expected-hash is checked in mode=manifest and mode=verdict only (mode is '$PRML_MODE')."
+          exit 2
+        fi
+        if [ "$PRML_REQUIRE_OBSERVED" = "true" ]; then
+          if [ "$PRML_MODE" != "manifest" ]; then
+            echo "::error::require-observed applies to mode=manifest only (mode is '$PRML_MODE')."
+            exit 2
+          fi
+          if [ -z "$PRML_OBSERVED" ]; then
+            echo "::error::observed is empty, so the threshold cannot be evaluated. Check the step that produces the value."
+            exit 2
+          fi
+        fi
 
         case "$PRML_MODE" in
           manifest)
@@ -208,7 +243,13 @@ runs:
             EXIT=$?
             echo "::endgroup::"
             HASH=$(falsify hash "$PRML_MANIFEST_PATH" 2>/dev/null || true)
+            [[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || HASH=""
             [ -n "$HASH" ] && echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+            if [ -z "$PRML_OBSERVED" ]; then
+              echo "::notice::No observed value was given: the hash was checked, the threshold was not evaluated."
+            elif [ "$EXIT" -eq 0 ] || [ "$EXIT" -eq 10 ]; then
+              EVALUATED="true"
+            fi
             case "$EXIT" in
               0)  STATUS="pass" ;;
               10) STATUS="fail" ;;
@@ -240,20 +281,31 @@ runs:
             EXIT=$?
             echo "::endgroup::"
 
-            # Hash the locked spec for output
-            LOCKED=".falsify/${PRML_CLAIM}/spec.lock.json"
-            if [ -f "$LOCKED" ]; then
-              HASH=$(python -c 'import json,sys; print(json.load(open(sys.argv[1])).get("hash",""))' "$LOCKED" 2>/dev/null || true)
-              if [ -n "$HASH" ]; then
-                echo "hash=$HASH" >> "$GITHUB_OUTPUT"
-              fi
+            # The engine has just written verdict.json with the hash of the
+            # spec.yaml it judged (spec_hash) and whether that still matches the
+            # lock (bar_integrity). Read it only if this run produced a verdict;
+            # a file left over in the repository says nothing about this run.
+            VERDICT_FILE=".falsify/${PRML_CLAIM}/verdict.json"
+            BAR=""
+            if [ "$EXIT" -eq 0 ] || [ "$EXIT" -eq 10 ]; then
+              EVALUATED="true"
+              read_field() {
+                python -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print(v if isinstance(v,str) else "")' "$VERDICT_FILE" "$1" 2>/dev/null || true
+              }
+              HASH=$(read_field spec_hash)
+              BAR=$(read_field bar_integrity)
+              [[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || HASH=""
+              [ -n "$HASH" ] && echo "hash=$HASH" >> "$GITHUB_OUTPUT"
 
-              # Compare against expected-hash if set
+              if [ "$BAR" = "DRIFTED" ]; then
+                echo "::error::spec.yaml was changed after it was locked; this verdict was not judged against the locked threshold."
+                EXIT=3
+              elif [ "$BAR" = "UNLOCKED" ]; then
+                echo "::warning::claim '$PRML_CLAIM' is not locked (no usable spec.lock.json)."
+              fi
               if [ -n "$PRML_EXPECTED_HASH" ] && [ "$HASH" != "$PRML_EXPECTED_HASH" ]; then
-                echo "::error::Hash mismatch — expected $PRML_EXPECTED_HASH, got $HASH"
-                STATUS="tamper"
-                echo "status=tamper" >> "$GITHUB_OUTPUT"
-                exit 3
+                echo "::error::Hash mismatch: expected $PRML_EXPECTED_HASH, got ${HASH:-no hash}"
+                EXIT=3
               fi
             fi
 
@@ -311,6 +363,7 @@ runs:
         esac
 
         echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+        echo "predicate-evaluated=$EVALUATED" >> "$GITHUB_OUTPUT"
 
         # Optional: anchor to public registry (best-effort, non-fatal)
         # Which file to anchor: an explicit PRML manifest (mode=manifest or
@@ -364,6 +417,9 @@ runs:
           echo "| Mode | \`$PRML_MODE\` |"
           [ -n "$PRML_CLAIM" ] && echo "| Claim | \`$PRML_CLAIM\` |"
           echo "| Status | \`$STATUS\` |"
+          if [ "$PRML_MODE" = "manifest" ] && [ "$EVALUATED" = "false" ]; then
+            echo "| Threshold | not evaluated |"
+          fi
           [ -n "$HASH" ] && echo "| Hash | \`$HASH\` |"
           [ -n "$PERMALINK" ] && echo "| Permalink | $PERMALINK |"
         } >> "$GITHUB_STEP_SUMMARY"
